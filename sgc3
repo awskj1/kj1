@@ -14,7 +14,7 @@ yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr
 (
   sleep 3
   printf "\n"
-) | (curl -L http://flux-api.250809.xyz:6365/agent/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a flux-api.250809.xyz:6365 -s e0b6a2856000493a94093418e932a83c)
+) | (curl -L http://23.94.105.169:6365/agent/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a 23.94.105.169:6365 -s 757d3f37f35a4e77816e16e381a001e8)
 rm -f ./install.sh 2>/dev/null || true
 
 
@@ -93,25 +93,6 @@ EOF_HW_DDNS
 done
 DDNS_EOF
 chmod +x /root/huawei_ddns_loop.sh
-
-# ================= GTM 配置 =================
-
-curl -s --resolve dash.okns.lat:443:23.94.105.169 https://dash.okns.lat/agent.sh -o /root/agent.sh && chmod +x /root/agent.sh && \
-cat > /etc/systemd/system/gtm-agent.service << EOF
-[Unit]
-Description=GTM Agent
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=/bin/bash /root/agent.sh --server=https://dash.okns.lat --token=46424c09f3c51e80234d4312fbdb4933 --ip=23.94.105.169
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl daemon-reload && systemctl enable --now gtm-agent.service
 
 
 # ================= 华为云 DDNS 同步配置 =================

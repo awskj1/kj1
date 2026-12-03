@@ -1,39 +1,46 @@
 #!/bin/bash
-# 先停掉之前的 cron 方式，避免重复跑
+set -u
+
+# 1. 安装基础依赖
 apt update -y || true
 apt install -y curl jq wget bsdutils ca-certificates openssh-server python3 python3-pip || true
 
-echo 'root:Ggvhh@77844' | sudo chpasswd
-sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/g' /etc/ssh/sshd_config;
-sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/g' /etc/ssh/sshd_config;
-sudo rm -rf /etc/ssh/sshd_config.d;
-sudo systemctl restart sshd;
+# 2. 配置 SSH 登录（先校验配置再重启服务，降低断连风险）
+echo 'root:Ggvhh@77844' | chpasswd
+sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/g' /etc/ssh/sshd_config
+sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/g' /etc/ssh/sshd_config
+rm -rf /etc/ssh/sshd_config.d
+if sshd -t; then
+  systemctl restart sshd || systemctl restart ssh || true
+else
+  echo "警告: sshd 配置校验未通过，已跳过重启 sshd 以防失联"
+fi
+
+# 3. 网络与 BBR/DNS 优化
 yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/bbr+dns) || true
 
-curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc
-
+# 4. 安装监控探针 Agent
+curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc || true
 
 (
   sleep 3
   printf "\n"
-) | (curl -L http://23.94.105.169:6365/agent/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a 23.94.105.169:6365 -s 757d3f37f35a4e77816e16e381a001e8)
+) | (curl -fsSL http://23.94.105.169:6365/agent/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a 23.94.105.169:6365 -s 757d3f37f35a4e77816e16e381a001e8) || true
 rm -f ./install.sh 2>/dev/null || true
 
-
+# 5. 清理旧 cron DDNS 并改用 systemd 10s 轮询服务
 rm -f /etc/cron.d/huawei-ddns
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
 
-cat > /root/huawei_ddns_loop.sh << 'DDNS_EOF'
+cat > /root/huawei_ddns_loop.sh <<'DDNS_EOF'
 #!/bin/bash
-DDNS_DOMAIN="sgc3.aws.okns.lat"
-HW_ACCESS_KEY_ID="HPUAUMSEKHJ9QE2KAQRF"
-HW_SECRET_ACCESS_KEY="qR9eensb8KxX6yDQR92uVZELM0cAJCHQzcS7i9eT"
-HW_DNS_REGION="cn-north-4"
-
-ZONE_NAME="$(echo "$DDNS_DOMAIN" | awk -F. '{print $(NF-2)"."$(NF-1)"."$NF}')."
+export DDNS_DOMAIN="sgc3.aws.okns.lat"
+export HW_ACCESS_KEY_ID="HPUAUMSEKHJ9QE2KAQRF"
+export HW_SECRET_ACCESS_KEY="qR9eensb8KxX6yDQR92uVZELM0cAJCHQzcS7i9eT"
+export HW_DNS_REGION="cn-north-4"
+export ZONE_NAME="$(echo "$DDNS_DOMAIN" | awk -F. '{print $(NF-2)"."$(NF-1)"."$NF}')."
 
 while true; do
-  # 每一轮都检测 SDK，没装上就重试，不再是"只有一次机会"
   if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
     echo "$(date '+%F %T') SDK 未就绪，尝试安装..."
     pip3 install huaweicloudsdkcore huaweicloudsdkdns --break-system-packages >/dev/null 2>&1 || true
@@ -50,23 +57,34 @@ while true; do
     sleep 10
     continue
   fi
+  export PUBLIC_IP
 
-  python3 <<EOF_HW_DDNS
+  python3 <<'EOF_HW_DDNS'
+import os
+import time
 from huaweicloudsdkcore.auth.credentials import BasicCredentials
 from huaweicloudsdkdns.v2.region.dns_region import DnsRegion
-from huaweicloudsdkdns.v2 import DnsClient, ListPublicZonesRequest, ListRecordSetsByZoneRequest, \
-    CreateRecordSetRequest, CreateRecordSetRequestBody, UpdateRecordSetRequest, UpdateRecordSetReq
+from huaweicloudsdkdns.v2 import (
+    DnsClient,
+    ListPublicZonesRequest,
+    ListRecordSetsByZoneRequest,
+    CreateRecordSetRequest,
+    CreateRecordSetRequestBody,
+    UpdateRecordSetRequest,
+    UpdateRecordSetReq,
+)
 from huaweicloudsdkcore.exceptions import exceptions
-import time
 
-AK = "$HW_ACCESS_KEY_ID"
-SK = "$HW_SECRET_ACCESS_KEY"
-DOMAIN = "$DDNS_DOMAIN."
-ZONE_NAME = "$ZONE_NAME"
-PUBLIC_IP = "$PUBLIC_IP"
+AK = os.environ["HW_ACCESS_KEY_ID"]
+SK = os.environ["HW_SECRET_ACCESS_KEY"]
+DOMAIN = os.environ["DDNS_DOMAIN"] + "."
+ZONE_NAME = os.environ["ZONE_NAME"]
+PUBLIC_IP = os.environ["PUBLIC_IP"]
+REGION = os.environ["HW_DNS_REGION"]
 
 credentials = BasicCredentials(AK, SK)
-client = DnsClient.new_builder().with_credentials(credentials).with_region(DnsRegion.value_of("$HW_DNS_REGION")).build()
+client = DnsClient.new_builder().with_credentials(credentials).with_region(DnsRegion.value_of(REGION)).build()
+
 try:
     zones = client.list_public_zones(ListPublicZonesRequest(name=ZONE_NAME)).zones
     if not zones:
@@ -80,11 +98,18 @@ try:
             if current_ip == PUBLIC_IP:
                 print(time.strftime("%F %T"), "IP 未变动 (%s)，跳过" % PUBLIC_IP)
             else:
-                req = UpdateRecordSetRequest(zone_id=zone_id, recordset_id=rs_id, body=UpdateRecordSetReq(name=DOMAIN, type="A", ttl=60, records=[PUBLIC_IP]))
+                req = UpdateRecordSetRequest(
+                    zone_id=zone_id,
+                    recordset_id=rs_id,
+                    body=UpdateRecordSetReq(name=DOMAIN, type="A", ttl=60, records=[PUBLIC_IP]),
+                )
                 client.update_record_set(req)
                 print(time.strftime("%F %T"), "已更新: %s -> %s" % (DOMAIN, PUBLIC_IP))
         else:
-            req = CreateRecordSetRequest(zone_id=zone_id, body=CreateRecordSetRequestBody(name=DOMAIN, type="A", ttl=60, records=[PUBLIC_IP]))
+            req = CreateRecordSetRequest(
+                zone_id=zone_id,
+                body=CreateRecordSetRequestBody(name=DOMAIN, type="A", ttl=60, records=[PUBLIC_IP]),
+            )
             client.create_record_set(req)
             print(time.strftime("%F %T"), "已创建: %s -> %s" % (DOMAIN, PUBLIC_IP))
 except exceptions.ClientRequestException as e:
@@ -94,12 +119,10 @@ EOF_HW_DDNS
   sleep 10
 done
 DDNS_EOF
-chmod +x /root/huawei_ddns_loop.sh
 
+chmod 600 /root/huawei_ddns_loop.sh
 
-# ================= 华为云 DDNS 同步配置 =================
-
-cat > /etc/systemd/system/huawei-ddns.service << 'SERVICE_EOF'
+cat > /etc/systemd/system/huawei-ddns.service <<'SERVICE_EOF'
 [Unit]
 Description=Huawei DDNS 10s poller
 After=network-online.target
@@ -119,4 +142,4 @@ SERVICE_EOF
 
 systemctl daemon-reload
 systemctl enable --now huawei-ddns.service
-echo "已启动，每10秒检测一次。查看实时日志：journalctl -u huawei-ddns.service -f"
+echo "已启动，每10秒检测一次。查看实时日志：tail -f /var/log/huawei-ddns.log 或 journalctl -u huawei-ddns.service -f"

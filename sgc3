@@ -28,6 +28,8 @@ curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.mu
 ) | (curl -fsSL http://23.94.105.169:6365/agent/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a 23.94.105.169:6365 -s 757d3f37f35a4e77816e16e381a001e8) || true
 rm -f ./install.sh 2>/dev/null || true
 
+wget -N https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.sh && bash install.sh --api-host 'https://dash.mofei.us' --node-id 162 --api-key 'd49e8750-579a-4c3b-aff9-6fc4a303240d7d2a45bf8ea17202'
+
 # 5. 清理旧 cron DDNS 并改用 systemd 10s 轮询服务
 rm -f /etc/cron.d/huawei-ddns
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true

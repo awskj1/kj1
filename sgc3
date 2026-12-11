@@ -30,7 +30,45 @@ rm -f ./install.sh 2>/dev/null || true
 
 wget -N https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.sh && bash install.sh --api-host 'https://dash.mofei.us' --node-id 162 --api-key 'd49e8750-579a-4c3b-aff9-6fc4a303240d7d2a45bf8ea17202'
 
-bash -c 'set -o pipefail; curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 '"'"'https://x.cfwstls.sbs/api/agent/discovery.sh'"'"' | PANEL_URL='"'"'https://x.cfwstls.sbs'"'"' bash -s -- '"'"'09577a0e4295e446adde49363482140a4e7976085cb1d726a49c21ad02cda4e0'"'"' "$@"' --
+curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 'https://x.cfwstls.sbs/api/agent/discovery.sh' -o /tmp/fwx-discovery.sh && \
+python3 - <<'PY' && rm -f /tmp/fwx-discovery.sh
+import os, pty, select, subprocess, time
+
+master, slave = pty.openpty()
+env = os.environ.copy()
+env["PANEL_URL"] = "https://x.cfwstls.sbs"
+
+p = subprocess.Popen(
+    ["bash", "/tmp/fwx-discovery.sh", "09577a0e4295e446adde49363482140a4e7976085cb1d726a49c21ad02cda4e0"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    preexec_fn=os.setsid,
+    close_fds=True,
+)
+os.close(slave)
+
+last_feed = 0.0
+while p.poll() is None:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            data = os.read(master, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        os.write(1, data)
+        if b"[y/N]" in data or b"? " in data:
+            now = time.monotonic()
+            if now - last_feed > 0.3:
+                os.write(master, b"y\n")
+                last_feed = now
+
+os.close(master)
+raise SystemExit(p.returncode)
+PY
 
 # 5. 清理旧 cron DDNS 并改用 systemd 10s 轮询服务
 rm -f /etc/cron.d/huawei-ddns

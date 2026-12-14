@@ -65,11 +65,27 @@ echo "轮询间隔 : ${POLL_INTERVAL}s"
 echo "TTL      : ${RECORD_TTL}s"
 echo
 
-read -r -p "确认写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
+read -r -p "确认安装依赖、写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
 confirm="${confirm:-Y}"
 if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
   echo "已取消，未修改任何文件或服务。"
   exit 0
+fi
+
+echo "--- 安装基础依赖与华为云 DNS SDK ---"
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update -y || true
+  apt-get install -y curl jq wget ca-certificates python3 python3-pip || true
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y curl jq wget ca-certificates python3 python3-pip || true
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y curl jq wget ca-certificates python3 python3-pip || true
+fi
+
+if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
+  pip3 install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns \
+    || pip3 install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple huaweicloudsdkcore huaweicloudsdkdns \
+    || pip3 install huaweicloudsdkcore huaweicloudsdkdns || true
 fi
 
 mkdir -p "$(dirname "$CONFIG_FILE")"
@@ -104,8 +120,12 @@ export DDNS_DOMAIN HW_ACCESS_KEY_ID HW_SECRET_ACCESS_KEY HW_DNS_REGION RECORD_TT
 while true; do
   if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
     echo "$(date '\''+%F %T'\'') SDK 未就绪，尝试安装..."
-    pip3 install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 \
-      || pip3 install huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 || true
+    if ! command -v pip3 >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+      apt-get update -y && apt-get install -y python3-pip || true
+    fi
+    pip3 install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns \
+      || pip3 install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple huaweicloudsdkcore huaweicloudsdkdns \
+      || pip3 install huaweicloudsdkcore huaweicloudsdkdns || true
     if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
       echo "$(date '\''+%F %T'\'') SDK 安装未成功，${POLL_INTERVAL} 秒后重试"
       sleep "${POLL_INTERVAL}"

@@ -7,7 +7,7 @@ SERVICE_NAME="hw-ddns"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 LOG_FILE="/var/log/${SERVICE_NAME}.log"
 
-# 通用示例默认值（无任何真实信息）
+# 通用示例默认值（开源模板占位符）
 DEF_DOMAIN="ddns.example.com"
 DEF_AK="AK_EXAMPLE_1234567890"
 DEF_SK="SK_EXAMPLE_ABCDEFGHIJKLMNOP"

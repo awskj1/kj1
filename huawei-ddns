@@ -12,7 +12,7 @@ DEF_SK="SK_EXAMPLE_ABCDEFGHIJKLMNOP"
 DEF_REGION="cn-north-4"
 DEF_INTERVAL="10"
 DEF_TTL="60"
-DEF_PREFER="v6"
+DEF_MODE="1"
 
 [ "${EUID:-$(id -u)}" -eq 0 ] || { echo "请用 root 权限运行此脚本"; exit 1; }
 
@@ -68,13 +68,29 @@ install_sdk() {
   fi
 }
 
+prefer_to_mode() {
+  case "${1:-dual_v6}" in
+    v4|2) echo "2" ;;
+    v6|3) echo "3" ;;
+    *)    echo "1" ;;
+  esac
+}
+
+mode_to_prefer() {
+  case "${1:-1}" in
+    2|v4) echo "v4" ;;
+    3|v6) echo "v6" ;;
+    *)    echo "dual_v6" ;;
+  esac
+}
+
 echo "=== 第 1 步：检查本机公网 IPv6 与环境依赖 ==="
 ip -6 addr show scope global || true
 PRE_V6="$(curl -fsS -6 --connect-timeout 4 --max-time 6 https://api64.ipify.org || curl -fsS -6 --connect-timeout 4 --max-time 6 https://ifconfig.co || true)"
 if [ -n "$PRE_V6" ]; then
   echo "检测到可用公网 IPv6: ${PRE_V6}"
 else
-  echo "当前未检测到可用公网 IPv6（后续运行将自动回退 IPv4）"
+  echo "当前未检测到可用公网 IPv6（将自动走 IPv4）"
 fi
 
 install_sdk
@@ -92,7 +108,7 @@ OLD_SK="$DEF_SK"
 OLD_REGION="$DEF_REGION"
 OLD_INTERVAL="$DEF_INTERVAL"
 OLD_TTL="$DEF_TTL"
-OLD_PREFER="$DEF_PREFER"
+OLD_MODE="$DEF_MODE"
 
 if [ -f "$CONFIG_FILE" ]; then
   source "$CONFIG_FILE" || true
@@ -102,7 +118,7 @@ if [ -f "$CONFIG_FILE" ]; then
   OLD_REGION="${HW_DNS_REGION:-$DEF_REGION}"
   OLD_INTERVAL="${POLL_INTERVAL:-$DEF_INTERVAL}"
   OLD_TTL="${RECORD_TTL:-$DEF_TTL}"
-  OLD_PREFER="${IP_PREFER:-$DEF_PREFER}"
+  OLD_MODE="$(prefer_to_mode "${IP_PREFER:-dual_v6}")"
 fi
 
 read -r -p "域名 [默认: ${OLD_DOMAIN}]: " v_domain </dev/tty
@@ -111,7 +127,7 @@ read -r -p "华为云 SK [默认: ${OLD_SK}]: " v_sk </dev/tty
 read -r -p "Region [默认: ${OLD_REGION}]: " v_region </dev/tty
 read -r -p "轮询间隔秒 [默认: ${OLD_INTERVAL}]: " v_interval </dev/tty
 read -r -p "DNS TTL 秒 [默认: ${OLD_TTL}]: " v_ttl </dev/tty
-read -r -p "IP 优先级 (v6/v4/both) [默认: ${OLD_PREFER}]: " v_prefer </dev/tty
+read -r -p "模式 [1=双栈/v6优先自动选 2=v4 3=v6] [默认: ${OLD_MODE}]: " v_mode </dev/tty
 
 DDNS_DOMAIN="${v_domain:-$OLD_DOMAIN}"
 HW_ACCESS_KEY_ID="${v_ak:-$OLD_AK}"
@@ -119,7 +135,8 @@ HW_SECRET_ACCESS_KEY="${v_sk:-$OLD_SK}"
 HW_DNS_REGION="${v_region:-$OLD_REGION}"
 POLL_INTERVAL="${v_interval:-$OLD_INTERVAL}"
 RECORD_TTL="${v_ttl:-$OLD_TTL}"
-IP_PREFER="${v_prefer:-$OLD_PREFER}"
+SEL_MODE="${v_mode:-$OLD_MODE}"
+IP_PREFER="$(mode_to_prefer "$SEL_MODE")"
 
 if [[ "$RECORD_TTL" =~ ^[0-9]+$ ]] && [ "$RECORD_TTL" -lt 5 ]; then
   echo "提示: TTL=${RECORD_TTL} 过小，自动调整为 60 秒"
@@ -127,7 +144,7 @@ if [[ "$RECORD_TTL" =~ ^[0-9]+$ ]] && [ "$RECORD_TTL" -lt 5 ]; then
 fi
 
 echo
-echo "域名: ${DDNS_DOMAIN} | Region: ${HW_DNS_REGION} | 优先级: ${IP_PREFER} | 间隔: ${POLL_INTERVAL}s | TTL: ${RECORD_TTL}s"
+echo "域名: ${DDNS_DOMAIN} | Region: ${HW_DNS_REGION} | 模式: ${SEL_MODE}(${IP_PREFER}) | 间隔: ${POLL_INTERVAL}s | TTL: ${RECORD_TTL}s"
 read -r -p "第 3 步：确认写入配置并启动 hw-ddns.service 吗？[Y/n]: " ok </dev/tty
 ok="${ok:-Y}"
 [[ "$ok" =~ ^[Yy]$ ]] || { echo "已取消"; exit 0; }
@@ -156,7 +173,7 @@ HW_SECRET_ACCESS_KEY="${HW_SECRET_ACCESS_KEY:-SK_EXAMPLE_ABCDEFGHIJKLMNOP}"
 HW_DNS_REGION="${HW_DNS_REGION:-cn-north-4}"
 POLL_INTERVAL="${POLL_INTERVAL:-10}"
 RECORD_TTL="${RECORD_TTL:-60}"
-IP_PREFER="${IP_PREFER:-v6}"
+IP_PREFER="${IP_PREFER:-dual_v6}"
 export DDNS_DOMAIN HW_ACCESS_KEY_ID HW_SECRET_ACCESS_KEY HW_DNS_REGION RECORD_TTL IP_PREFER
 
 while true; do
@@ -228,7 +245,7 @@ def sync_one(client, zone_id, zone_name, fqdn, rtype, ip, ttl):
 fqdn = to_punycode(os.environ["DDNS_DOMAIN"])
 ttl_raw = os.environ.get("RECORD_TTL", "60")
 ttl = int(ttl_raw) if ttl_raw.isdigit() and int(ttl_raw) >= 5 else 60
-prefer = os.environ.get("IP_PREFER", "v6").strip().lower()
+prefer = os.environ.get("IP_PREFER", "dual_v6").strip().lower()
 ip4 = os.environ.get("IP4", "").strip()
 ip6 = os.environ.get("IP6", "").strip()
 if not ip4 and not ip6:
@@ -259,33 +276,31 @@ try:
     cands.sort(key=lambda x: x[0], reverse=True)
     _, zid, zname = cands[0]
 
-    if prefer == "v6":
+    if prefer == "v4":
+        if ip4:
+            sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
+        elif ip6:
+            print(time.strftime("%F %T"), f"[模式2-v4] 无可用 IPv4，回退同步 AAAA ({ip6})")
+            sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
+    elif prefer == "v6":
         if ip6:
-            print(time.strftime("%F %T"), f"[优先 v6] 检测到 IPv6 ({ip6})，优先同步 AAAA")
+            print(time.strftime("%F %T"), f"[模式3-v6优先] 检测到 IPv6 ({ip6})，优先同步 AAAA")
             sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
             if ip4:
                 sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
         elif ip4:
-            print(time.strftime("%F %T"), f"[优先 v6] 无可用 IPv6，回退同步 A ({ip4})")
+            print(time.strftime("%F %T"), f"[模式3-v6优先] 无可用 IPv6，回退同步 A ({ip4})")
             sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
-    elif prefer == "v4":
-        if ip4:
-            print(time.strftime("%F %T"), f"[优先 v4] 检测到 IPv4 ({ip4})，优先同步 A")
-            sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
-            if ip6:
-                sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
-        elif ip6:
-            print(time.strftime("%F %T"), f"[优先 v4] 无可用 IPv4，回退同步 AAAA ({ip6})")
-            sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
     else:
+        # 模式1：默认双栈自动选，优先 v6；有 v6 先写 AAAA 再写 A，没 v6 自动走 v4
         if ip6:
+            print(time.strftime("%F %T"), f"[模式1-双栈/v6优先] 检测到 IPv6 ({ip6})，优先同步 AAAA 并保留双栈")
             sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
-        else:
-            print(time.strftime("%F %T"), f"[AAAA] 无公网 IPv6，跳过 {fqdn}")
-        if ip4:
+            if ip4:
+                sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
+        elif ip4:
+            print(time.strftime("%F %T"), f"[模式1-双栈/v6优先] 无可用 IPv6，自动走 v4 同步 A ({ip4})")
             sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
-        else:
-            print(time.strftime("%F %T"), f"[A] 无公网 IPv4，跳过 {fqdn}")
 except exceptions.ClientRequestException as e:
     print(time.strftime("%F %T"), f"华为云 API 失败: {e.status_code} {e.error_code} {e.error_msg}")
 PY

@@ -17,7 +17,7 @@ else
 fi
 
 # 3. 网络与 BBR/DNS 优化
-yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/general) || true
+bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/general) || true
 
 # 4. 安装监控探针 Agent
 curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc || true
@@ -69,6 +69,7 @@ raise SystemExit(p.returncode)
 PY
 
 # 5. 清理旧 cron DDNS 并改用 systemd 10s 轮询服务（默认双栈/v6优先自动选，没 v6 走 v4）
+systemctl stop huawei-ddns.service 2>/dev/null || true
 rm -f /etc/cron.d/huawei-ddns
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
 
@@ -244,4 +245,5 @@ SERVICE_EOF
 
 systemctl daemon-reload
 systemctl enable --now huawei-ddns.service
+systemctl restart huawei-ddns.service
 echo "已启动，每10秒检测一次。查看实时日志：tail -f /var/log/huawei-ddns.log 或 journalctl -u huawei-ddns.service -f"

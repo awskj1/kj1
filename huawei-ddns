@@ -2,10 +2,9 @@
 set -u
 
 CONFIG_FILE="/etc/hw-ddns/config.env"
-SCRIPT_FILE="/usr/local/bin/hw-ddns-loop.sh"
-SERVICE_NAME="hw-ddns"
-SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-LOG_FILE="/var/log/${SERVICE_NAME}.log"
+LOOP_FILE="/usr/local/bin/hw-ddns-loop.sh"
+SERVICE_FILE="/etc/systemd/system/hw-ddns.service"
+LOG_FILE="/var/log/hw-ddns.log"
 
 DEF_DOMAIN="ddns.example.com"
 DEF_AK="AK_EXAMPLE_1234567890"
@@ -14,134 +13,81 @@ DEF_REGION="cn-north-4"
 DEF_INTERVAL="10"
 DEF_TTL="60"
 
-if [ "${EUID:-$(id -u)}" -ne 0 ]; then
-  echo "请使用 root 权限执行此脚本"
-  exit 1
-fi
+[ "${EUID:-$(id -u)}" -eq 0 ] || { echo "请用 root 运行"; exit 1; }
 
-ensure_swap_if_needed() {
+ensure_swap() {
   local mem_mb swap_mb avail_kb
   mem_mb="$(awk '/MemTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
   swap_mb="$(awk '/SwapTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
-  if [ "$mem_mb" -le 1536 ] && [ "$swap_mb" -eq 0 ] && [ ! -f /swapfile ]; then
-    avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')"
-    if [ "${avail_kb:-0}" -gt 2097152 ]; then
-      echo "检测到小内存（${mem_mb}MB）且无 Swap，正在创建 1G 临时 Swap..."
-      if (fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none) \
-        && chmod 600 /swapfile \
-        && mkswap /swapfile >/dev/null 2>&1 \
-        && swapon /swapfile >/dev/null 2>&1; then
-        echo "已启用临时 Swap: /swapfile (1G)"
-      else
-        rm -f /swapfile
-        echo "提示: 创建临时 Swap 未成功，继续尝试安装依赖..."
-      fi
-    fi
+  avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')"
+  if [ "$mem_mb" -le 1536 ] && [ "$swap_mb" -eq 0 ] && [ ! -f /swapfile ] && [ "${avail_kb:-0}" -gt 2097152 ]; then
+    echo "小内存且无 Swap，创建 1G 临时 Swap..."
+    (fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none) \
+      && chmod 600 /swapfile && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile >/dev/null 2>&1 || rm -f /swapfile
   fi
 }
 
-install_deps_and_sdk() {
-  ensure_swap_if_needed
-
+install_sdk() {
+  ensure_swap
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -y || true
-    if ! apt-get install -y curl jq wget ca-certificates python3 python3-pip; then
-      echo "检测到 apt 依赖异常，尝试修复破损依赖后重试..."
+    if ! apt-get install -y curl ca-certificates python3 python3-pip; then
       dpkg --configure -a || true
       apt-get --fix-broken install -y || true
-      apt-get install -y curl jq wget ca-certificates python3 python3-pip || true
+      apt-get install -y curl ca-certificates python3 python3-pip || true
     fi
-  elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y curl jq wget ca-certificates python3 python3-pip || true
-  elif command -v yum >/dev/null 2>&1; then
-    yum install -y curl jq wget ca-certificates python3 python3-pip || true
   fi
-
   if ! python3 -m pip --version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    echo "pip 仍不可用，尝试通过 get-pip.py 安装..."
-    if curl -fsSL --connect-timeout 8 --max-time 30 https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py; then
-      python3 /tmp/get-pip.py --break-system-packages || python3 /tmp/get-pip.py || true
-      rm -f /tmp/get-pip.py
-    fi
+    curl -fsSL --connect-timeout 8 --max-time 30 https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py \
+      && python3 /tmp/get-pip.py --break-system-packages || true
+    rm -f /tmp/get-pip.py
   fi
-
   if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
-    echo "正在安装华为云 DNS SDK..."
     python3 -m pip install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns \
-      || python3 -m pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn huaweicloudsdkcore huaweicloudsdkdns \
-      || python3 -m pip install huaweicloudsdkcore huaweicloudsdkdns || true
+      || python3 -m pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn huaweicloudsdkcore huaweicloudsdkdns || true
   fi
 }
 
-echo "=== 华为云 DDNS 分步部署向导 ==="
-echo "第一步：检查并安装基础依赖与华为云 DNS SDK"
-echo
-
-install_deps_and_sdk
-
-if python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
-  echo "环境依赖与华为云 DNS SDK 已就绪。"
-else
-  echo "提示: 华为云 DNS SDK 暂未导入成功，启动服务后仍会在循环中自动重试安装。"
-fi
+echo "=== 第一步：安装依赖与华为云 SDK ==="
+install_sdk
+python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1 && echo "SDK 已就绪" || echo "SDK 暂未就绪，启动后循环重试"
 
 echo
-echo "第二步：按顺序填入配置（每项输入后按回车，直接回车保留默认值）"
-echo
+echo "=== 第二步：填写配置（直接回车用默认值） ==="
+read -r -p "域名 [默认: ${DEF_DOMAIN}]: " v_domain
+read -r -p "华为云 AK [默认: ${DEF_AK}]: " v_ak
+read -r -p "华为云 SK [默认: ${DEF_SK}]: " v_sk
+read -r -p "Region [默认: ${DEF_REGION}]: " v_region
+read -r -p "轮询间隔秒 [默认: ${DEF_INTERVAL}]: " v_interval
+read -r -p "DNS TTL 秒 [默认: ${DEF_TTL}]: " v_ttl
 
-read -r -p "[1/6] 请输入要更新的域名 [默认: ${DEF_DOMAIN}]: " in_domain
-DDNS_DOMAIN="${in_domain:-$DEF_DOMAIN}"
-
-read -r -p "[2/6] 请输入华为云 Access Key (AK) [默认: ${DEF_AK}]: " in_ak
-HW_ACCESS_KEY_ID="${in_ak:-$DEF_AK}"
-
-read -r -p "[3/6] 请输入华为云 Secret Key (SK) [默认: ${DEF_SK}]: " in_sk
-HW_SECRET_ACCESS_KEY="${in_sk:-$DEF_SK}"
-
-read -r -p "[4/6] 请输入华为云 DNS Region [默认: ${DEF_REGION}]: " in_region
-HW_DNS_REGION="${in_region:-$DEF_REGION}"
-
-read -r -p "[5/6] 请输入轮询间隔秒数 [默认: ${DEF_INTERVAL}]: " in_interval
-POLL_INTERVAL="${in_interval:-$DEF_INTERVAL}"
-
-read -r -p "[6/6] 请输入 DNS 记录 TTL 秒数 [默认: ${DEF_TTL}]: " in_ttl
-RECORD_TTL="${in_ttl:-$DEF_TTL}"
+DDNS_DOMAIN="${v_domain:-$DEF_DOMAIN}"
+HW_ACCESS_KEY_ID="${v_ak:-$DEF_AK}"
+HW_SECRET_ACCESS_KEY="${v_sk:-$DEF_SK}"
+HW_DNS_REGION="${v_region:-$DEF_REGION}"
+POLL_INTERVAL="${v_interval:-$DEF_INTERVAL}"
+RECORD_TTL="${v_ttl:-$DEF_TTL}"
 
 echo
-echo "--- 已填入参数确认 ---"
-echo "域名     : ${DDNS_DOMAIN}"
-echo "AK       : ${HW_ACCESS_KEY_ID}"
-echo "SK       : ${HW_SECRET_ACCESS_KEY:0:4}****"
-echo "Region   : ${HW_DNS_REGION}"
-echo "轮询间隔 : ${POLL_INTERVAL}s"
-echo "TTL      : ${RECORD_TTL}s"
-echo
-
-read -r -p "第三步：确认写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
-confirm="${confirm:-Y}"
-if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-  echo "已取消部署，未修改配置或服务。"
-  exit 0
-fi
+echo "域名: ${DDNS_DOMAIN} | Region: ${HW_DNS_REGION} | 间隔: ${POLL_INTERVAL}s | TTL: ${RECORD_TTL}s"
+read -r -p "确认写入并启动 hw-ddns.service 吗？[Y/n]: " ok
+ok="${ok:-Y}"
+[[ "$ok" =~ ^[Yy]$ ]] || { echo "已取消"; exit 0; }
 
 mkdir -p "$(dirname "$CONFIG_FILE")"
-cat > "$CONFIG_FILE" <<CFG_EOF
+cat > "$CONFIG_FILE" <<EOF
 DDNS_DOMAIN="${DDNS_DOMAIN}"
 HW_ACCESS_KEY_ID="${HW_ACCESS_KEY_ID}"
 HW_SECRET_ACCESS_KEY="${HW_SECRET_ACCESS_KEY}"
 HW_DNS_REGION="${HW_DNS_REGION}"
 POLL_INTERVAL="${POLL_INTERVAL}"
 RECORD_TTL="${RECORD_TTL}"
-CFG_EOF
+EOF
 chmod 600 "$CONFIG_FILE"
 
-rm -f /etc/cron.d/huawei-ddns /etc/cron.d/hw-ddns
-systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
-
-cat > "$SCRIPT_FILE" <<'WORKER_EOF'
+cat > "$LOOP_FILE" <<'EOF'
 #!/bin/bash
 set -u
-
 CONFIG_FILE="/etc/hw-ddns/config.env"
 [ -f "$CONFIG_FILE" ] && source "$CONFIG_FILE"
 
@@ -156,150 +102,121 @@ export DDNS_DOMAIN HW_ACCESS_KEY_ID HW_SECRET_ACCESS_KEY HW_DNS_REGION RECORD_TT
 while true; do
   if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
     echo "$(date '+%F %T') SDK 未就绪，尝试安装..."
-    if ! python3 -m pip --version >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-      apt-get update -y >/dev/null 2>&1 || true
-      apt-get install -y python3-pip >/dev/null 2>&1 || true
-    fi
     python3 -m pip install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 \
-      || python3 -m pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 \
-      || python3 -m pip install huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 || true
+      || python3 -m pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn huaweicloudsdkcore huaweicloudsdkdns || true
     if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
       echo "$(date '+%F %T') SDK 安装未成功，${POLL_INTERVAL} 秒后重试"
-      sleep "${POLL_INTERVAL}"
+      sleep "$POLL_INTERVAL"
       continue
     fi
   fi
 
-  PUBLIC_IP="$(curl -fsS -4 --connect-timeout 4 --max-time 6 https://api.ipify.org || curl -fsS -4 --connect-timeout 4 --max-time 6 https://ifconfig.me || true)"
-  if [ -z "$PUBLIC_IP" ]; then
-    echo "$(date '+%F %T') 获取公网 IPv4 失败，本轮跳过"
-    sleep "${POLL_INTERVAL}"
-    continue
-  fi
-  export PUBLIC_IP
+  IP4="$(curl -fsS -4 --connect-timeout 4 --max-time 6 https://api.ipify.org || curl -fsS -4 --connect-timeout 4 --max-time 6 https://ifconfig.me || true)"
+  IP6="$(curl -fsS -6 --connect-timeout 4 --max-time 6 https://api64.ipify.org || curl -fsS -6 --connect-timeout 4 --max-time 6 https://ifconfig.co || true)"
+  export IP4 IP6
 
   python3 - <<'PY'
-import os
-import time
+import os, time
 from huaweicloudsdkcore.auth.credentials import BasicCredentials
 from huaweicloudsdkcore.exceptions import exceptions
 from huaweicloudsdkdns.v2 import (
-    CreateRecordSetRequest,
-    CreateRecordSetRequestBody,
-    DnsClient,
-    ListPublicZonesRequest,
-    ListRecordSetsByZoneRequest,
-    UpdateRecordSetReq,
-    UpdateRecordSetRequest,
+    CreateRecordSetRequest, CreateRecordSetRequestBody, DnsClient,
+    ListPublicZonesRequest, ListRecordSetsByZoneRequest,
+    UpdateRecordSetReq, UpdateRecordSetRequest,
 )
 from huaweicloudsdkdns.v2.region.dns_region import DnsRegion
 
-def to_punycode_fqdn(name: str) -> str:
+def to_punycode(name: str) -> str:
     raw = name.strip().rstrip(".").lower()
-    if not raw:
-        return ""
-    labels = []
-    for part in raw.split("."):
-        if not part:
+    out = []
+    for p in raw.split("."):
+        if not p:
             continue
         try:
-            enc = part.encode("idna").decode("ascii").lower()
+            out.append(p.encode("idna").decode("ascii").lower())
         except Exception:
-            enc = part
-        labels.append(enc)
-    return ".".join(labels) + "."
+            out.append(p)
+    return ".".join(out) + "."
 
-ak = os.environ["HW_ACCESS_KEY_ID"]
-sk = os.environ["HW_SECRET_ACCESS_KEY"]
-region = os.environ["HW_DNS_REGION"]
-raw_domain = os.environ["DDNS_DOMAIN"]
-fqdn = to_punycode_fqdn(raw_domain)
+def sync_one(client, zone_id, zone_name, fqdn, rtype, ip, ttl):
+    rrsets = client.list_record_sets_by_zone(
+        ListRecordSetsByZoneRequest(zone_id=zone_id, name=fqdn, type=rtype)
+    ).recordsets or []
+    exact = [r for r in rrsets if to_punycode(r.name or "") == fqdn and r.type == rtype]
+    if exact:
+        rs = exact[0]
+        if (rs.records or []) == [ip]:
+            print(time.strftime("%F %T"), f"[{rtype}] IP 未变动 ({ip})，跳过 {fqdn}")
+        else:
+            client.update_record_set(UpdateRecordSetRequest(
+                zone_id=zone_id, recordset_id=rs.id,
+                body=UpdateRecordSetReq(name=fqdn, type=rtype, ttl=ttl, records=[ip]),
+            ))
+            print(time.strftime("%F %T"), f"[{rtype}] 已更新 {fqdn} -> {ip} ({zone_name})")
+    else:
+        client.create_record_set(CreateRecordSetRequest(
+            zone_id=zone_id,
+            body=CreateRecordSetRequestBody(name=fqdn, type=rtype, ttl=ttl, records=[ip]),
+        ))
+        print(time.strftime("%F %T"), f"[{rtype}] 已创建 {fqdn} -> {ip} ({zone_name})")
+
+fqdn = to_punycode(os.environ["DDNS_DOMAIN"])
 ttl = int(os.environ.get("RECORD_TTL", "60"))
-ip = os.environ["PUBLIC_IP"]
+ip4 = os.environ.get("IP4", "").strip()
+ip6 = os.environ.get("IP6", "").strip()
+if not ip4 and not ip6:
+    print(time.strftime("%F %T"), "未获取到公网 IPv4/IPv6，跳过")
+    raise SystemExit(0)
 
 parts = fqdn.rstrip(".").split(".")
 if len(parts) < 2:
-    raise SystemExit("域名格式无效: " + raw_domain)
+    raise SystemExit("域名无效")
 
-credentials = BasicCredentials(ak, sk)
-client = (
-    DnsClient.new_builder()
-    .with_credentials(credentials)
-    .with_region(DnsRegion.value_of(region))
+client = DnsClient.new_builder() \
+    .with_credentials(BasicCredentials(os.environ["HW_ACCESS_KEY_ID"], os.environ["HW_SECRET_ACCESS_KEY"])) \
+    .with_region(DnsRegion.value_of(os.environ["HW_DNS_REGION"])) \
     .build()
-)
 
 try:
     zones = client.list_public_zones(ListPublicZonesRequest()).zones or []
-    candidates = []
+    cands = []
     for i in range(len(parts) - 1):
         cand = ".".join(parts[i:]) + "."
         for z in zones:
-            zname = to_punycode_fqdn(z.name or "")
-            if zname == cand:
-                candidates.append((len(cand), z, zname))
-
-    if not candidates:
-        existing = [to_punycode_fqdn(z.name or "") for z in zones]
-        print(time.strftime("%F %T"), f"未匹配到公网 Zone (目标={fqdn}, 账号下Zones={existing})")
+            zn = to_punycode(z.name or "")
+            if zn == cand:
+                cands.append((len(cand), z.id, zn))
+    if not cands:
+        print(time.strftime("%F %T"), f"未匹配到公网 Zone (目标={fqdn}, 现有={[to_punycode(z.name or '') for z in zones]})")
         raise SystemExit(0)
-
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    _, zone, zone_fqdn = candidates[0]
-    zone_id = zone.id
-
-    rrsets = (
-        client.list_record_sets_by_zone(
-            ListRecordSetsByZoneRequest(zone_id=zone_id, name=fqdn, type="A")
-        ).recordsets
-        or []
-    )
-    exact = [r for r in rrsets if to_punycode_fqdn(r.name or "") == fqdn and r.type == "A"]
-
-    if exact:
-        rs = exact[0]
-        cur_ips = rs.records or []
-        if cur_ips == [ip]:
-            print(time.strftime("%F %T"), f"IP 未变动 ({ip})，跳过 {fqdn}")
-        else:
-            client.update_record_set(
-                UpdateRecordSetRequest(
-                    zone_id=zone_id,
-                    recordset_id=rs.id,
-                    body=UpdateRecordSetReq(name=fqdn, type="A", ttl=ttl, records=[ip]),
-                )
-            )
-            print(time.strftime("%F %T"), f"已更新 {fqdn} -> {ip} (Zone: {zone_fqdn})")
+    cands.sort(key=lambda x: x[0], reverse=True)
+    _, zid, zname = cands[0]
+    if ip4:
+        sync_one(client, zid, zname, fqdn, "A", ip4, ttl)
     else:
-        client.create_record_set(
-            CreateRecordSetRequest(
-                zone_id=zone_id,
-                body=CreateRecordSetRequestBody(name=fqdn, type="A", ttl=ttl, records=[ip]),
-            )
-        )
-        print(time.strftime("%F %T"), f"已创建 {fqdn} -> {ip} (Zone: {zone_fqdn})")
+        print(time.strftime("%F %T"), f"[A] 无公网 IPv4，跳过 {fqdn}")
+    if ip6:
+        sync_one(client, zid, zname, fqdn, "AAAA", ip6, ttl)
+    else:
+        print(time.strftime("%F %T"), f"[AAAA] 无公网 IPv6，跳过 {fqdn}")
 except exceptions.ClientRequestException as e:
-    print(
-        time.strftime("%F %T"),
-        f"华为云 API 失败: status={e.status_code} code={e.error_code} msg={e.error_msg}",
-    )
+    print(time.strftime("%F %T"), f"华为云 API 失败: {e.status_code} {e.error_code} {e.error_msg}")
 PY
 
-  sleep "${POLL_INTERVAL}"
+  sleep "$POLL_INTERVAL"
 done
-WORKER_EOF
+EOF
+chmod 700 "$LOOP_FILE"
 
-chmod 700 "$SCRIPT_FILE"
-
-cat > "$SERVICE_FILE" <<SVC_EOF
+cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=Huawei Cloud DDNS Poller
+Description=Huawei Cloud DDNS
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash ${SCRIPT_FILE}
+ExecStart=/bin/bash ${LOOP_FILE}
 Restart=always
 RestartSec=5
 StandardOutput=append:${LOG_FILE}
@@ -307,8 +224,8 @@ StandardError=append:${LOG_FILE}
 
 [Install]
 WantedBy=multi-user.target
-SVC_EOF
+EOF
 
 systemctl daemon-reload
-systemctl enable --now "${SERVICE_NAME}.service"
-echo "已完成并启动 ${SERVICE_NAME}.service。查看日志：tail -f ${LOG_FILE}"
+systemctl enable --now hw-ddns.service
+echo "启动完成，查看日志: tail -f ${LOG_FILE}"

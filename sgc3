@@ -17,7 +17,7 @@ else
 fi
 
 # 3. 网络与 BBR/DNS 优化
-yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/bbr+dns) || true
+yes '' | bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/general) || true
 
 # 4. 安装监控探针 Agent
 curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc || true

@@ -11,68 +11,23 @@ SERVICE_NAME="hw-ddns"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 LOG_FILE="/var/log/${SERVICE_NAME}.log"
 
+# 开源模板默认值（绝不写入真实信息）
+DEF_DOMAIN="node.example.com"
+DEF_AK="YOUR_HUAWEI_ACCESS_KEY_ID"
+DEF_SK="YOUR_HUAWEI_SECRET_ACCESS_KEY"
+DEF_REGION="cn-north-4"
+DEF_INTERVAL="10"
+DEF_TTL="60"
+
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
   echo "请使用 root 权限执行"
   exit 1
 fi
 
-cur_domain="node.example.com"
-cur_ak="YOUR_HUAWEI_ACCESS_KEY_ID"
-cur_sk="YOUR_HUAWEI_SECRET_ACCESS_KEY"
-cur_region="cn-north-4"
-cur_interval="10"
-cur_ttl="60"
-
-if [ -f "$CONFIG_FILE" ]; then
-  # shellcheck disable=SC1090
-  source "$CONFIG_FILE"
-  cur_domain="${DDNS_DOMAIN:-$cur_domain}"
-  cur_ak="${HW_ACCESS_KEY_ID:-$cur_ak}"
-  cur_sk="${HW_SECRET_ACCESS_KEY:-$cur_sk}"
-  cur_region="${HW_DNS_REGION:-$cur_region}"
-  cur_interval="${POLL_INTERVAL:-$cur_interval}"
-  cur_ttl="${RECORD_TTL:-$cur_ttl}"
-fi
-
-echo "=== 华为云 DDNS 分步配置向导（每项输入后按回车，直接回车保留默认值） ==="
+echo "=== 华为云 DDNS 开源分步部署向导 ==="
+echo "第一步：先安装基础环境依赖与华为云 DNS SDK"
 echo
 
-read -r -p "[1/6] 请输入要更新的域名 [默认: ${cur_domain}]: " in_domain
-DDNS_DOMAIN="${in_domain:-$cur_domain}"
-
-read -r -p "[2/6] 请输入华为云 Access Key (AK) [默认: ${cur_ak}]: " in_ak
-HW_ACCESS_KEY_ID="${in_ak:-$cur_ak}"
-
-read -r -p "[3/6] 请输入华为云 Secret Key (SK) [默认: ${cur_sk}]: " in_sk
-HW_SECRET_ACCESS_KEY="${in_sk:-$cur_sk}"
-
-read -r -p "[4/6] 请输入华为云 DNS Region [默认: ${cur_region}]: " in_region
-HW_DNS_REGION="${in_region:-$cur_region}"
-
-read -r -p "[5/6] 请输入轮询间隔秒数 [默认: ${cur_interval}]: " in_interval
-POLL_INTERVAL="${in_interval:-$cur_interval}"
-
-read -r -p "[6/6] 请输入 DNS 记录 TTL 秒数 [默认: ${cur_ttl}]: " in_ttl
-RECORD_TTL="${in_ttl:-$cur_ttl}"
-
-echo
-echo "--- 已填入参数确认 ---"
-echo "域名     : ${DDNS_DOMAIN}"
-echo "AK       : ${HW_ACCESS_KEY_ID}"
-echo "SK       : ${HW_SECRET_ACCESS_KEY:0:4}****"
-echo "Region   : ${HW_DNS_REGION}"
-echo "轮询间隔 : ${POLL_INTERVAL}s"
-echo "TTL      : ${RECORD_TTL}s"
-echo
-
-read -r -p "确认安装依赖、写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
-confirm="${confirm:-Y}"
-if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-  echo "已取消，未修改任何文件或服务。"
-  exit 0
-fi
-
-echo "--- 安装基础依赖与华为云 DNS SDK ---"
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -y || true
   apt-get install -y curl jq wget ca-certificates python3 python3-pip || true
@@ -86,6 +41,51 @@ if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
   pip3 install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns \
     || pip3 install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple huaweicloudsdkcore huaweicloudsdkdns \
     || pip3 install huaweicloudsdkcore huaweicloudsdkdns || true
+fi
+
+if python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
+  echo "环境依赖与华为云 DNS SDK 已就绪。"
+else
+  echo "警告: 华为云 DNS SDK 暂未导入成功，后续启动服务后仍会在循环中重试安装。"
+fi
+
+echo
+echo "第二步：按顺序填入配置（每项输入后按回车，直接回车使用模板默认值）"
+echo
+
+read -r -p "[1/6] 请输入要更新的域名 [默认: ${DEF_DOMAIN}]: " in_domain
+DDNS_DOMAIN="${in_domain:-$DEF_DOMAIN}"
+
+read -r -p "[2/6] 请输入华为云 Access Key (AK) [默认: ${DEF_AK}]: " in_ak
+HW_ACCESS_KEY_ID="${in_ak:-$DEF_AK}"
+
+read -r -p "[3/6] 请输入华为云 Secret Key (SK) [默认: ${DEF_SK}]: " in_sk
+HW_SECRET_ACCESS_KEY="${in_sk:-$DEF_SK}"
+
+read -r -p "[4/6] 请输入华为云 DNS Region [默认: ${DEF_REGION}]: " in_region
+HW_DNS_REGION="${in_region:-$DEF_REGION}"
+
+read -r -p "[5/6] 请输入轮询间隔秒数 [默认: ${DEF_INTERVAL}]: " in_interval
+POLL_INTERVAL="${in_interval:-$DEF_INTERVAL}"
+
+read -r -p "[6/6] 请输入 DNS 记录 TTL 秒数 [默认: ${DEF_TTL}]: " in_ttl
+RECORD_TTL="${in_ttl:-$DEF_TTL}"
+
+echo
+echo "--- 已填入参数确认 ---"
+echo "域名     : ${DDNS_DOMAIN}"
+echo "AK       : ${HW_ACCESS_KEY_ID}"
+echo "SK       : ${HW_SECRET_ACCESS_KEY:0:4}****"
+echo "Region   : ${HW_DNS_REGION}"
+echo "轮询间隔 : ${POLL_INTERVAL}s"
+echo "TTL      : ${RECORD_TTL}s"
+echo
+
+read -r -p "第三步：确认写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
+confirm="${confirm:-Y}"
+if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+  echo "已取消部署，未修改配置或服务。"
+  exit 0
 fi
 
 mkdir -p "$(dirname "$CONFIG_FILE")"

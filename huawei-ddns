@@ -95,7 +95,6 @@ OLD_TTL="$DEF_TTL"
 OLD_PREFER="$DEF_PREFER"
 
 if [ -f "$CONFIG_FILE" ]; then
-  # 读取已有配置作为默认提示，方便直接回车沿用或覆盖
   source "$CONFIG_FILE" || true
   OLD_DOMAIN="${DDNS_DOMAIN:-$DEF_DOMAIN}"
   OLD_AK="${HW_ACCESS_KEY_ID:-$DEF_AK}"
@@ -106,13 +105,13 @@ if [ -f "$CONFIG_FILE" ]; then
   OLD_PREFER="${IP_PREFER:-$DEF_PREFER}"
 fi
 
-read -r -p "域名 [默认: ${OLD_DOMAIN}]: " v_domain
-read -r -p "华为云 AK [默认: ${OLD_AK}]: " v_ak
-read -r -p "华为云 SK [默认: ${OLD_SK}]: " v_sk
-read -r -p "Region [默认: ${OLD_REGION}]: " v_region
-read -r -p "轮询间隔秒 [默认: ${OLD_INTERVAL}]: " v_interval
-read -r -p "DNS TTL 秒 [默认: ${OLD_TTL}]: " v_ttl
-read -r -p "IP 优先级 (v6/v4/both) [默认: ${OLD_PREFER}]: " v_prefer
+read -r -p "域名 [默认: ${OLD_DOMAIN}]: " v_domain </dev/tty
+read -r -p "华为云 AK [默认: ${OLD_AK}]: " v_ak </dev/tty
+read -r -p "华为云 SK [默认: ${OLD_SK}]: " v_sk </dev/tty
+read -r -p "Region [默认: ${OLD_REGION}]: " v_region </dev/tty
+read -r -p "轮询间隔秒 [默认: ${OLD_INTERVAL}]: " v_interval </dev/tty
+read -r -p "DNS TTL 秒 [默认: ${OLD_TTL}]: " v_ttl </dev/tty
+read -r -p "IP 优先级 (v6/v4/both) [默认: ${OLD_PREFER}]: " v_prefer </dev/tty
 
 DDNS_DOMAIN="${v_domain:-$OLD_DOMAIN}"
 HW_ACCESS_KEY_ID="${v_ak:-$OLD_AK}"
@@ -129,7 +128,7 @@ fi
 
 echo
 echo "域名: ${DDNS_DOMAIN} | Region: ${HW_DNS_REGION} | 优先级: ${IP_PREFER} | 间隔: ${POLL_INTERVAL}s | TTL: ${RECORD_TTL}s"
-read -r -p "第 3 步：确认写入配置并启动 hw-ddns.service 吗？[Y/n]: " ok
+read -r -p "第 3 步：确认写入配置并启动 hw-ddns.service 吗？[Y/n]: " ok </dev/tty
 ok="${ok:-Y}"
 [[ "$ok" =~ ^[Yy]$ ]] || { echo "已取消"; exit 0; }
 

@@ -1,0 +1,244 @@
+bash -c '
+set -Eeuo pipefail
+
+cat > /usr/local/bin/hw-ddns-wizard.sh <<'\''EOF'\''
+#!/bin/bash
+set -u
+
+CONFIG_FILE="/etc/hw-ddns/config.env"
+SCRIPT_FILE="/usr/local/bin/hw-ddns-loop.sh"
+SERVICE_NAME="hw-ddns"
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+LOG_FILE="/var/log/${SERVICE_NAME}.log"
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  echo "请使用 root 权限执行"
+  exit 1
+fi
+
+cur_domain="node.example.com"
+cur_ak="YOUR_HUAWEI_ACCESS_KEY_ID"
+cur_sk="YOUR_HUAWEI_SECRET_ACCESS_KEY"
+cur_region="cn-north-4"
+cur_interval="10"
+cur_ttl="60"
+
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+  cur_domain="${DDNS_DOMAIN:-$cur_domain}"
+  cur_ak="${HW_ACCESS_KEY_ID:-$cur_ak}"
+  cur_sk="${HW_SECRET_ACCESS_KEY:-$cur_sk}"
+  cur_region="${HW_DNS_REGION:-$cur_region}"
+  cur_interval="${POLL_INTERVAL:-$cur_interval}"
+  cur_ttl="${RECORD_TTL:-$cur_ttl}"
+fi
+
+echo "=== 华为云 DDNS 分步配置向导（每项输入后按回车，直接回车保留默认值） ==="
+echo
+
+read -r -p "[1/6] 请输入要更新的域名 [默认: ${cur_domain}]: " in_domain
+DDNS_DOMAIN="${in_domain:-$cur_domain}"
+
+read -r -p "[2/6] 请输入华为云 Access Key (AK) [默认: ${cur_ak}]: " in_ak
+HW_ACCESS_KEY_ID="${in_ak:-$cur_ak}"
+
+read -r -p "[3/6] 请输入华为云 Secret Key (SK) [默认: ${cur_sk}]: " in_sk
+HW_SECRET_ACCESS_KEY="${in_sk:-$cur_sk}"
+
+read -r -p "[4/6] 请输入华为云 DNS Region [默认: ${cur_region}]: " in_region
+HW_DNS_REGION="${in_region:-$cur_region}"
+
+read -r -p "[5/6] 请输入轮询间隔秒数 [默认: ${cur_interval}]: " in_interval
+POLL_INTERVAL="${in_interval:-$cur_interval}"
+
+read -r -p "[6/6] 请输入 DNS 记录 TTL 秒数 [默认: ${cur_ttl}]: " in_ttl
+RECORD_TTL="${in_ttl:-$cur_ttl}"
+
+echo
+echo "--- 已填入参数确认 ---"
+echo "域名     : ${DDNS_DOMAIN}"
+echo "AK       : ${HW_ACCESS_KEY_ID}"
+echo "SK       : ${HW_SECRET_ACCESS_KEY:0:4}****"
+echo "Region   : ${HW_DNS_REGION}"
+echo "轮询间隔 : ${POLL_INTERVAL}s"
+echo "TTL      : ${RECORD_TTL}s"
+echo
+
+read -r -p "确认写入配置并启动 ${SERVICE_NAME}.service 吗？[Y/n]: " confirm
+confirm="${confirm:-Y}"
+if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+  echo "已取消，未修改任何文件或服务。"
+  exit 0
+fi
+
+mkdir -p "$(dirname "$CONFIG_FILE")"
+cat > "$CONFIG_FILE" <<CFG_EOF
+DDNS_DOMAIN="${DDNS_DOMAIN}"
+HW_ACCESS_KEY_ID="${HW_ACCESS_KEY_ID}"
+HW_SECRET_ACCESS_KEY="${HW_SECRET_ACCESS_KEY}"
+HW_DNS_REGION="${HW_DNS_REGION}"
+POLL_INTERVAL="${POLL_INTERVAL}"
+RECORD_TTL="${RECORD_TTL}"
+CFG_EOF
+chmod 600 "$CONFIG_FILE"
+
+rm -f /etc/cron.d/huawei-ddns /etc/cron.d/hw-ddns
+systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
+
+cat > "$SCRIPT_FILE" <<'\''WORKER_EOF'\''
+#!/bin/bash
+set -u
+
+CONFIG_FILE="/etc/hw-ddns/config.env"
+[ -f "$CONFIG_FILE" ] && source "$CONFIG_FILE"
+
+DDNS_DOMAIN="${DDNS_DOMAIN:-node.example.com}"
+HW_ACCESS_KEY_ID="${HW_ACCESS_KEY_ID:-YOUR_HUAWEI_ACCESS_KEY_ID}"
+HW_SECRET_ACCESS_KEY="${HW_SECRET_ACCESS_KEY:-YOUR_HUAWEI_SECRET_ACCESS_KEY}"
+HW_DNS_REGION="${HW_DNS_REGION:-cn-north-4}"
+POLL_INTERVAL="${POLL_INTERVAL:-10}"
+RECORD_TTL="${RECORD_TTL:-60}"
+export DDNS_DOMAIN HW_ACCESS_KEY_ID HW_SECRET_ACCESS_KEY HW_DNS_REGION RECORD_TTL
+
+while true; do
+  if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
+    echo "$(date '\''+%F %T'\'') SDK 未就绪，尝试安装..."
+    pip3 install --break-system-packages huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 \
+      || pip3 install huaweicloudsdkcore huaweicloudsdkdns >/dev/null 2>&1 || true
+    if ! python3 -c "import huaweicloudsdkdns" >/dev/null 2>&1; then
+      echo "$(date '\''+%F %T'\'') SDK 安装未成功，${POLL_INTERVAL} 秒后重试"
+      sleep "${POLL_INTERVAL}"
+      continue
+    fi
+  fi
+
+  PUBLIC_IP="$(curl -fsS -4 --connect-timeout 4 --max-time 6 https://api.ipify.org || curl -fsS -4 --connect-timeout 4 --max-time 6 https://ifconfig.me || true)"
+  if [ -z "$PUBLIC_IP" ]; then
+    echo "$(date '\''+%F %T'\'') 获取公网 IPv4 失败，本轮跳过"
+    sleep "${POLL_INTERVAL}"
+    continue
+  fi
+  export PUBLIC_IP
+
+  python3 - <<'\''PY'\''
+import os
+import time
+from huaweicloudsdkcore.auth.credentials import BasicCredentials
+from huaweicloudsdkcore.exceptions import exceptions
+from huaweicloudsdkdns.v2 import (
+    CreateRecordSetRequest,
+    CreateRecordSetRequestBody,
+    DnsClient,
+    ListPublicZonesRequest,
+    ListRecordSetsByZoneRequest,
+    UpdateRecordSetReq,
+    UpdateRecordSetRequest,
+)
+from huaweicloudsdkdns.v2.region.dns_region import DnsRegion
+
+ak = os.environ["HW_ACCESS_KEY_ID"]
+sk = os.environ["HW_SECRET_ACCESS_KEY"]
+region = os.environ["HW_DNS_REGION"]
+fqdn = os.environ["DDNS_DOMAIN"].rstrip(".") + "."
+ttl = int(os.environ.get("RECORD_TTL", "60"))
+ip = os.environ["PUBLIC_IP"]
+
+parts = fqdn.rstrip(".").split(".")
+if len(parts) < 2:
+    raise SystemExit("域名格式无效: " + fqdn)
+
+credentials = BasicCredentials(ak, sk)
+client = (
+    DnsClient.new_builder()
+    .with_credentials(credentials)
+    .with_region(DnsRegion.value_of(region))
+    .build()
+)
+
+zones = client.list_public_zones(ListPublicZonesRequest()).zones or []
+candidates = []
+for i in range(len(parts) - 1):
+    cand = ".".join(parts[i:]) + "."
+    for z in zones:
+        if (z.name or "").lower() == cand.lower():
+            candidates.append((len(cand), z))
+
+if not candidates:
+    print(time.strftime("%F %T"), "未匹配到公网 Zone，域名:", fqdn)
+    raise SystemExit(0)
+
+candidates.sort(key=lambda x: x[0], reverse=True)
+zone = candidates[0][1]
+zone_id = zone.id
+
+rrsets = (
+    client.list_record_sets_by_zone(
+        ListRecordSetsByZoneRequest(zone_id=zone_id, name=fqdn, type="A")
+    ).recordsets
+    or []
+)
+exact = [r for r in rrsets if (r.name or "").lower() == fqdn.lower() and r.type == "A"]
+
+try:
+    if exact:
+        rs = exact[0]
+        cur_ips = rs.records or []
+        if cur_ips == [ip]:
+            print(time.strftime("%F %T"), f"IP 未变动 ({ip})，跳过 {fqdn}")
+        else:
+            client.update_record_set(
+                UpdateRecordSetRequest(
+                    zone_id=zone_id,
+                    recordset_id=rs.id,
+                    body=UpdateRecordSetReq(name=fqdn, type="A", ttl=ttl, records=[ip]),
+                )
+            )
+            print(time.strftime("%F %T"), f"已更新 {fqdn} -> {ip} (Zone: {zone.name})")
+    else:
+        client.create_record_set(
+            CreateRecordSetRequest(
+                zone_id=zone_id,
+                body=CreateRecordSetRequestBody(name=fqdn, type="A", ttl=ttl, records=[ip]),
+            )
+        )
+        print(time.strftime("%F %T"), f"已创建 {fqdn} -> {ip} (Zone: {zone.name})")
+except exceptions.ClientRequestException as e:
+    print(
+        time.strftime("%F %T"),
+        f"华为云 API 失败: status={e.status_code} code={e.error_code} msg={e.error_msg}",
+    )
+PY
+
+  sleep "${POLL_INTERVAL}"
+done
+WORKER_EOF
+
+chmod 700 "$SCRIPT_FILE"
+
+cat > "$SERVICE_FILE" <<SVC_EOF
+[Unit]
+Description=Huawei Cloud DDNS Poller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash ${SCRIPT_FILE}
+Restart=always
+RestartSec=5
+StandardOutput=append:${LOG_FILE}
+StandardError=append:${LOG_FILE}
+
+[Install]
+WantedBy=multi-user.target
+SVC_EOF
+
+systemctl daemon-reload
+systemctl enable --now "${SERVICE_NAME}.service"
+echo "已完成并启动 ${SERVICE_NAME}.service。查看日志：tail -f ${LOG_FILE}"
+EOF
+
+chmod 700 /usr/local/bin/hw-ddns-wizard.sh
+exec /usr/local/bin/hw-ddns-wizard.sh
+'

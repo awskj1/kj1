@@ -19,6 +19,8 @@ fi
 # 3. 网络与 BBR/DNS 优化
 bash <(curl -sL https://raw.githubusercontent.com/mfxyoffice-source/bbr-dns/main/general) || true
 
+bash -c 'set -o pipefail; curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 "https://raw.githubusercontent.com/poouo/Forwardx/main/scripts/install-agent.sh" | PANEL_URL='"'"'https://x.cfwstls.sbs'"'"' bash -s -- install 0f6fdaaa4a24a16a19e4b1a8893f758acdcd7b684b7ba28a64e9ddae73e4e8ea "$@" || curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 '"'"'https://x.cfwstls.sbs/api/agent/install.sh'"'"' | PANEL_URL='"'"'https://x.cfwstls.sbs'"'"' bash -s -- install 0f6fdaaa4a24a16a19e4b1a8893f758acdcd7b684b7ba28a64e9ddae73e4e8ea "$@"' --
+
 # 4. 安装监控探针 Agent
 curl -fsSL https://pb.murphyweb.sbs/install.sh | sh -s -- --server https://pb.murphyweb.sbs --token ea633a73aff986b6bd61f6305c304c4ca223803702d672326cb6c57a14254dfc || true
 
